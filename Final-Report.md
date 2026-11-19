@@ -185,6 +185,7 @@ Details are in `docs/risk-acceptance.md`.
 - Open WebUI: sign-up is still enabled, CORS is `*`, there is no sign-in lockout, and the image is not scanned in CI.
 - Ollama and Open WebUI still have internet access (Ollama needs it for model downloads; a team decision).
 - Detection and backups run **by hand**. Nothing is scheduled, and nobody is paged on an alert.
+- **Backup and restore do not work from Git Bash on Windows yet.** `scripts/backup.sh` and `scripts/restore.sh` share a folder with a helper container (`-v <folder>:/backup`). Git Bash rewrites that path before Docker sees it, so the container cannot find the folder and `tar` fails with "Cannot open: No such file or directory" (found on 2026-11-19 when a team member ran a backup on Windows; no backup file was created and the containers restarted normally). The 16/16 backup drill above was run on macOS, where the scripts work. A fix (turn off Git Bash path rewriting for the helper container and pass the folder as `C:/Users/...`) worked in a manual test but is not merged yet.
 - Logs and evidence are hashed but not tamper-proof against someone with Docker access to the host.
 - The local HTTPS certificate is not trusted by browsers until a user trusts it on their own machine.
 - Model answers on CPU take 10–60 seconds, and some requests time out.
