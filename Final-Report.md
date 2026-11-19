@@ -205,7 +205,7 @@ Full steps are in the [README](https://github.com/sophilyn/csec2300_G--ForceX#qu
    ```bash
    docker compose exec adk-agent python -m gforcex_agent.run_query "What is the fictional lab network named?"
    ```
-5. Open the chat interface at **http://192.168.50.38:3443**.
+5. Open the chat interface at **https://192.168.50.38:3443**.
 6. Run the tests listed in §6. Each script is in `tests/` and prints PASS or FAIL lines.
 
 ## 11. Team, project management and AI assistance
