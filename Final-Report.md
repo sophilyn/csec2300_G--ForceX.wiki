@@ -60,8 +60,9 @@ Students and staff want to ask questions about class notes or company policies *
 | Information disclosure | The agent is tricked into reading an unapproved or system file (`../`, symlinks, `/etc/passwd`) | Allowlist tool with path containment; only the approved file is mounted, read-only | Low. Every attempt was refused in tests. |
 | Tampering / Elevation | A document hides instructions (prompt injection) | Untrusted-data wrapping, tag neutralization, a reminder after the documents; the agent has one tool with no arguments | **Medium.** The delimiter-escape attack still changes the reply (0/5 blocked), but no file access was gained. |
 | Information disclosure | Someone on the LAN or another container reaches Ollama, the agent or Open WebUI | Segmented Docker networks; only the HTTPS proxy is published, on `127.0.0.1`; the agent has no internet | Low |
+| Information disclosure | A user attaches an unapproved file in the chat, or uses the raw model directly | Normal users can only chat with the G-ForceX agent (allowlist); raw models are admin-only; normal users cannot attach files | Medium. Admins bypass permissions, and in Open WebUI v0.12.5 a signed-in user can still upload through the API (the agent never uses uploads) |
 | Information disclosure | Browser traffic is read on the wire | HTTPS (TLS 1.3) proxy; port 3000 only redirects | Low. Container-to-container traffic is HTTP (RA-003). |
-| Spoofing | Password guessing on Open WebUI | Log review alerts on 5+ failed sign-ins | Medium. There is no lockout, and sign-up is still enabled. |
+| Spoofing | Password guessing on Open WebUI | Log review alerts on 5+ failed sign-ins | Medium. There is no lockout. Sign-up is off and new accounts need admin approval ([#81](https://github.com/sophilyn/csec2300_G--ForceX/pull/81)). |
 | Information disclosure | A secret is committed to GitHub | `.gitignore`, gitleaks in CI, Compose refuses to start without the key | Low |
 | Tampering | A vulnerable dependency or image | pip-audit, Trivy, bandit and hadolint in CI; pinned versions and digests | Low to medium. The Open WebUI image is not scanned in CI. |
 | Repudiation | Misuse cannot be traced | JSON audit log with `query_id`, UTC times, redaction; evidence collection with hashes | Medium. The log is not tamper-proof. |
@@ -80,11 +81,12 @@ flowchart LR
             WebUI["Open WebUI<br/>chat interface"]
         end
         subgraph agent_net["agent_net (internal: no internet)"]
-            Agent["ADK agent<br/>non-root, read-only"]
+            Agent["ADK agent<br/>non-root, read-only<br/>OpenAI-compatible API, key required"]
         end
         Ollama["Ollama<br/>llama3.2:3b (local)"]
         Proxy --> WebUI
-        WebUI --> Ollama
+        WebUI -->|"agent_api_net (internal)<br/>API key"| Agent
+        WebUI -.->|"raw models: admin only"| Ollama
         Agent --> Ollama
         Agent --> Tool["get_approved_documents<br/>allowlist tool"]
         Tool -->|"read-only mount"| Approved[("approved_class_notes.txt")]
@@ -95,7 +97,7 @@ flowchart LR
     end
 ```
 - **Ollama** runs the model locally. Document text never goes to an outside AI service.
-- **Open WebUI and the ADK agent are separate.** Both use Ollama, but Open WebUI does not call the agent (see §9). The agent is used from the command line.
+- **Open WebUI chats go through the ADK agent** ([#82](https://github.com/sophilyn/csec2300_G--ForceX/pull/82)). Normal users see only one model, *G-ForceX Agent (approved documents only)*, so every normal-user chat goes through the allowlist. Open WebUI reaches the agent over a private internal network (`agent_api_net`) with a shared API key. The raw Ollama models are admin-only. The agent also works from the command line.
 - **Only the Caddy proxy has host ports,** and only on `127.0.0.1`: 3443 for HTTPS, and 3000, which only redirects to HTTPS.
 - Every container has an explicit network, and CI enforces the segmentation rules.
 
@@ -123,7 +125,7 @@ flowchart LR
 | 1 | Firewall configuration | Preventive | 3.0 Security Architecture | Segmented Docker networks; the agent's network is internal (no internet); only the proxy is published, on 127.0.0.1; CI network rules | `tests/network/check_network.sh` | **13/13** (macOS and Windows); 3 failures before the change | [#46](https://github.com/sophilyn/csec2300_G--ForceX/pull/46), [#48](https://github.com/sophilyn/csec2300_G--ForceX/pull/48), `docs/network-firewall.md`, Windows Firewall [#10](https://github.com/sophilyn/csec2300_G--ForceX/issues/10) |
 | 2 | Security monitoring and audit logs | Detective | 4.0 Security Operations | JSON audit log (questions with secrets redacted; never document text); `query_id` links events; log review ALERTs on 3+ refused requests, failed queries, damaged lines and 5+ failed sign-ins; Docker log size limits | `tests/logging/check_audit_logs.sh`, `tests/logging/review_logs.sh` | **14/14** live checks | [#47](https://github.com/sophilyn/csec2300_G--ForceX/pull/47), [#50](https://github.com/sophilyn/csec2300_G--ForceX/pull/50), `docs/audit-logging.md`, [#15](https://github.com/sophilyn/csec2300_G--ForceX/issues/15) |
 | 3 | Data backup and recovery | Corrective | 3.0 Security Architecture | One AES-256 encrypted backup of every volume and the config; SHA-256 checksum plus a manifest inside the encryption; the restore verifies everything before changing anything | `tests/backup/check_backup_restore.sh` (disaster drill) | **16/16**: identical restore, the app runs from the restored data, wrong passphrase and tampering refused | [#49](https://github.com/sophilyn/csec2300_G--ForceX/pull/49), [#51](https://github.com/sophilyn/csec2300_G--ForceX/pull/51) (fix), `docs/backup-recovery.md`, [#17](https://github.com/sophilyn/csec2300_G--ForceX/issues/17) |
-| 4 | Access control and user permissions | Preventive | 3.0 Security Architecture (least privilege); 4.0 (accounts) | Agent allowlist tool and a read-only single-file mount; Open WebUI accounts | Unit tests (traversal, symlink, type, size); real-model no-leak test | All refused; the unapproved code never leaked | [#38](https://github.com/sophilyn/csec2300_G--ForceX/pull/38), `agent/tests/test_tools.py`, [#12](https://github.com/sophilyn/csec2300_G--ForceX/issues/12) |
+| 4 | Access control and user permissions | Preventive | 3.0 Security Architecture (least privilege); 4.0 (accounts) | Agent allowlist tool and a read-only single-file mount; Open WebUI chats go through the agent, and normal users see only the agent; sign-up off, new accounts pending, normal users cannot attach files, CORS limited to our address; agent API needs a key | Unit tests (traversal, symlink, type, size); real-model no-leak test; `tests/openwebui/check_agent_chat.sh`; `tests/openwebui/check_access.sh` | All unapproved-file attempts refused; chat test **10/10** (answers Bluebird, never Maple-739); access test **8/8** plus 1 documented gap | [#38](https://github.com/sophilyn/csec2300_G--ForceX/pull/38), [#81](https://github.com/sophilyn/csec2300_G--ForceX/pull/81), [#82](https://github.com/sophilyn/csec2300_G--ForceX/pull/82), `docs/openwebui-agent.md`, `docs/openwebui-access.md`, [#12](https://github.com/sophilyn/csec2300_G--ForceX/issues/12) |
 | 5 | Vulnerability scanning and assessment | Detective | 4.0 Security Operations | Trivy (image and config), pip-audit, bandit and hadolint on every PR; found CVEs were fixed and re-scanned | CI on every PR | `main` has **0 ignored vulnerabilities** after the ADK 2.14.1 upgrade | [#39](https://github.com/sophilyn/csec2300_G--ForceX/pull/39), [#43](https://github.com/sophilyn/csec2300_G--ForceX/pull/43), `docs/risk-acceptance.md`, [#20](https://github.com/sophilyn/csec2300_G--ForceX/issues/20) |
 | 6 | Data encryption | Preventive | 1.0 General Security Concepts | HTTPS (TLS 1.3) proxy with a 308 redirect; Compose refuses to start without the secret key; AES-256 backups; disk encryption (Windows Device Encryption; macOS FileVault is On) | `tests/encryption/check_tls.sh` | **11/11** (Windows) | [#48](https://github.com/sophilyn/csec2300_G--ForceX/pull/48), `docs/encryption.md`, [#23](https://github.com/sophilyn/csec2300_G--ForceX/issues/23) |
 | 7 | Incident response plan | Corrective | 4.0 Security Operations | Wiki plan, plus a runbook with commands, 3 playbooks, and an evidence-collection script (hashed, secret-free) | `tests/incident/run_drill.sh` (real drill) | **16/16**, 62 s from attack to verified recovery | [Incident Response Plan](G-FORCE-X-%E2%80%93-Incident-Response-Plan), [#52](https://github.com/sophilyn/csec2300_G--ForceX/pull/52), `docs/incident-response.md`, [#26](https://github.com/sophilyn/csec2300_G--ForceX/issues/26) |
@@ -148,6 +150,8 @@ flowchart LR
 | Audit log test | Events recorded, secrets redacted, alert raised, limits on, survives restart | **14/14** (2026-11-17) |
 | Backup and recovery drill | Encrypted, identical restore, app runs from the restored data, bad restores refused | **16/16** |
 | Incident response drill | Detect → evidence → contain → eradicate → recover, timed | **16/16**, 62 s (PR #52) |
+| Open WebUI → agent chat test (temporary normal user) | Only the agent is visible; the raw model is refused; answers from the approved document; never leaks; API key enforced; chats audited | **10/10** |
+| Open WebUI access test (temporary normal user) | Sign-up off, CORS limited, normal users cannot attach files, web pages or collections | **8/8**, plus 1 documented gap (upload API) |
 | Blocked merge | CI stops an insecure change | PR #40 failed the required check and could not merge |
 | Manual team tests (Windows) | Firewall, logs, backup, access, scanning, encryption, IR exercise | [Security Testing Results](Security-Testing-Results-%E2%80%93-Milestone-4) |
 
@@ -181,8 +185,10 @@ Details are in `docs/risk-acceptance.md`.
 
 ## 9. Limitations
 - **Prompt-injection protection is not complete.** A small local model can follow authoritative-looking text. In every test, injection changed *what the model said* but never *what it could access*.
-- **Open WebUI is not connected to the ADK agent.** Open WebUI's own document upload does not use the agent's allowlist.
-- Open WebUI: sign-up is still enabled, CORS is `*`, there is no sign-in lockout, and the image is not scanned in CI.
+- **Admins bypass Open WebUI permissions:** they still see the raw models and can attach any file. Use a normal account for chats and demos.
+- In Open WebUI v0.12.5, the upload permission only hides the button: a signed-in user can still upload through the API. The agent never uses uploaded files.
+- Chats with the agent answer only the latest question (no chat memory).
+- Open WebUI has no sign-in lockout, and its image is not scanned in CI.
 - Ollama and Open WebUI still have internet access (Ollama needs it for model downloads; a team decision).
 - Detection and backups run **by hand**. Nothing is scheduled, and nobody is paged on an alert.
 - **Backup on Windows (Git Bash): not working yet.** On 2026-11-19 we tried `scripts/backup.sh` on Windows twice. **Attempt 1** failed: `tar: /backup/agent_audit.tar: Cannot open: No such file or directory`. No backup file was created, and the containers restarted normally (terminal screenshot below). Claude Code, the AI assistant we used, diagnosed this as a **Windows/Git Bash bug**: Git Bash rewrites the shared-folder path (`-v <folder>:/backup`) before Docker sees it, so the helper container cannot find the folder. **Attempt 2** used a fix for that (turn off Git Bash path rewriting for the helper container and pass the folder as `C:/Users/...`). It got past the error and was writing an encrypted backup of about 1.1 GB, but it took a long time and we stopped it before it finished, so that backup was never verified or restored. The fix is not merged. The 16/16 backup drill above was run on macOS, where the scripts work.
